@@ -831,6 +831,12 @@ public class BTreeMap<K,V> extends AbstractMap<K,V>
         }catch(Exception e){
             unlockAll(nodeLocks);
             throw new RuntimeException(e);
+        }catch(Error e){
+            // java.io.IOError (MapDB's I/O failure type) extends Error, not Exception.
+            // Release the node locks here as well, otherwise they leak and every later
+            // writer spins forever in lock().
+            unlockAll(nodeLocks);
+            throw e;
         }
     }
 
@@ -1017,6 +1023,12 @@ public class BTreeMap<K,V> extends AbstractMap<K,V>
         }catch(Exception e){
             unlockAll(nodeLocks);
             throw new RuntimeException(e);
+        }catch(Error e){
+            // java.io.IOError (MapDB's I/O failure type) extends Error, not Exception.
+            // Release the node locks here as well, otherwise they leak and every later
+            // writer spins forever in lock().
+            unlockAll(nodeLocks);
+            throw e;
         }
     }
 
@@ -1199,6 +1211,12 @@ public class BTreeMap<K,V> extends AbstractMap<K,V>
         }catch(Exception e){
             unlockAll(nodeLocks);
             throw new RuntimeException(e);
+        }catch(Error e){
+            // java.io.IOError (MapDB's I/O failure type) extends Error, not Exception.
+            // Release the node locks here as well, otherwise they leak and every later
+            // writer spins forever in lock().
+            unlockAll(nodeLocks);
+            throw e;
         }
     }
 
@@ -1256,6 +1274,12 @@ public class BTreeMap<K,V> extends AbstractMap<K,V>
         }catch(Exception e){
             unlockAll(nodeLocks);
             throw new RuntimeException(e);
+        }catch(Error e){
+            // java.io.IOError (MapDB's I/O failure type) extends Error, not Exception.
+            // Release the node locks here as well, otherwise they leak and every later
+            // writer spins forever in lock().
+            unlockAll(nodeLocks);
+            throw e;
         }
 
     }
