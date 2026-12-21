@@ -2,6 +2,7 @@ package org.mapdb;
 
 import org.junit.Test;
 import org.mapdb.volume.Volume;
+import org.mapdb.volume.VolumeFactory;
 
 import java.io.File;
 import java.util.Arrays;
@@ -514,5 +515,58 @@ public class WriteAheadLogTest {
                 new Object[]{WALSequence.commit},
                 new Object[]{WALSequence.commit}
         ));
+    }
+
+    @Test
+    public void failed_start_next_file_does_not_advance_file_num() {
+        // Regression test for #1072: if creating the next WAL volume fails,
+        // fileNum must not advance, otherwise records written after a later
+        // successful startNextFile() are tagged with a file number that has
+        // no matching entry in volumes and walGetRecord() throws
+        // IndexOutOfBoundsException.
+        final AtomicInteger failuresLeft = new AtomicInteger(2);
+        VolumeFactory flakyFactory = new VolumeFactory() {
+            @Override
+            public Volume makeVolume(String file, boolean readOnly, long fileLockWait,
+                                     int sliceShift, long initSize, boolean fixedSize) {
+                if (failuresLeft.getAndDecrement() > 0)
+                    throw new DBException.VolumeIOError("simulated volume creation failure", null);
+                return CC.DEFAULT_MEMORY_VOLUME_FACTORY.makeVolume(
+                        file, readOnly, fileLockWait, sliceShift, initSize, fixedSize);
+            }
+
+            @Override
+            public boolean exists(String file) {
+                return CC.DEFAULT_MEMORY_VOLUME_FACTORY.exists(file);
+            }
+
+            @Override
+            public boolean handlesReadonly() {
+                return CC.DEFAULT_MEMORY_VOLUME_FACTORY.handlesReadonly();
+            }
+        };
+
+        WriteAheadLog wal = new WriteAheadLog(null, flakyFactory, 0L, false);
+        wal.open(WriteAheadLog.NOREPLAY);
+
+        for (int i = 0; i < 2; i++) {
+            try {
+                wal.startNextFile();
+                fail("expected simulated volume creation failure");
+            } catch (DBException.VolumeIOError expected) {
+            }
+            assertEquals(-1L, wal.fileNum);
+            assertTrue(wal.volumes.isEmpty());
+        }
+
+        wal.startNextFile();
+        assertEquals(0L, wal.fileNum);
+        assertEquals(1, wal.volumes.size());
+
+        byte[] data = TT.randomByteArray(1024, 0);
+        long pointer = wal.walPutRecord(11111L, data, 0, data.length);
+        assertTrue(Arrays.equals(data, wal.walGetRecord(pointer, 11111L)));
+        wal.commit();
+        wal.close();
     }
 }
