@@ -123,17 +123,32 @@ public class WriteAheadLog {
     }
 
     public void startNextFile() {
-        fileNum++;
-        String filewal = getWalFileName(""+fileNum);
+        // Only advance fileNum once the new volume exists and its header is
+        // written. Records are tagged with fileNum and later looked up as
+        // volumes.get(fileNum), so incrementing first would leave fileNum
+        // pointing past the end of volumes if volume creation fails (for
+        // example on "Too many open files"), corrupting every later commit.
+        long nextFileNum = fileNum + 1;
+        String filewal = getWalFileName(""+nextFileNum);
         Volume nextVol = volumeFactory.makeVolume(filewal, false, -1L);
-        if(fileDeleteAfterOpen)
-            new File(filewal).delete();
+        try {
+            if(fileDeleteAfterOpen)
+                new File(filewal).delete();
 
-        nextVol.ensureAvailable(16);
+            nextVol.ensureAvailable(16);
 
-        nextVol.putInt(0, WAL_HEADER);
-        nextVol.putLong(8, featureBitMap);
+            nextVol.putInt(0, WAL_HEADER);
+            nextVol.putLong(8, featureBitMap);
+        } catch (RuntimeException | Error e) {
+            try {
+                nextVol.close();
+            } catch (RuntimeException | Error closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
 
+        fileNum = nextFileNum;
         fileOffsetSet(16);
         volumes.add(nextVol);
         lastChecksum=0;
