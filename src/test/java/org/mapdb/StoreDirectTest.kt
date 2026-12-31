@@ -40,6 +40,64 @@ class StoreDirectTest:StoreDirectAbstractTest(){
     }
 
 
+    @Test fun issue979_reuse_chunks_on_linked_record_updates() {
+        val file = TT.tempFile()
+        val value = ByteArray(100_000)
+        DBMaker.fileDB(file).make().use { db ->
+            val map = db.treeMap("map", Serializer.LONG, Serializer.BYTE_ARRAY)
+                    .valuesOutsideNodesEnable().create()
+            val store = db.getStore() as StoreDirect
+            // The first two replacements populate the free stacks.
+            repeat(3) {
+                value[0] = (it + 1).toByte()
+                map[11L] = value
+            }
+            val tail = store.dataTail
+            repeat(100) {
+                value[0] = it.toByte()
+                map[11L] = value
+            }
+            assertEquals(tail, store.dataTail)
+            store.verify()
+        }
+        DBMaker.fileDB(file).make().use { db ->
+            assertArrayEquals(value, db.treeMap("map", Serializer.LONG, Serializer.BYTE_ARRAY).open()[11L])
+            db.getStore().verify()
+        }
+    }
+
+    @Test fun longStack_retiring_a_chunk_must_not_overwrite_the_new_head() {
+        val store = openStore()
+        val bytes = Serializer.BYTE_ARRAY_NOSIZE
+        val a = store.put(ByteArray(240), bytes)
+        val b = store.put(ByteArray(160), bytes)
+        store.update(a, byteArrayOf(1), bytes)
+        store.update(b, byteArrayOf(2), bytes)
+        assertArrayEquals(byteArrayOf(1), store.get(a, bytes))
+        assertArrayEquals(byteArrayOf(2), store.get(b, bytes))
+        store.verify()
+        assertEquals(400L, store.getFreeSize())
+        store.close()
+    }
+
+    @Test fun longStack_reuse_across_chunk_boundary() {
+        val store = openStore()
+        val bytes = Serializer.BYTE_ARRAY_NOSIZE
+        val other = store.put(ByteArray(240), bytes)
+        assertEquals(0L, store.getFreeSize())
+        // A 160-byte chunk fits 50 three-byte offsets after its 8-byte header.
+        val ids = LongArray(51) { store.put(ByteArray(160), bytes) }
+        for (i in 0 until 50) store.update(ids[i], byteArrayOf(1), bytes)
+        val tail = store.dataTail
+        store.update(ids.last(), byteArrayOf(1), bytes)
+        // The new head now has one entry. Its address fits back in the previous chunk.
+        store.update(other, byteArrayOf(1), bytes)
+        assertEquals(tail, store.dataTail)
+        store.verify()
+        assertEquals(store.calculateFreeSize(), store.getFreeSize())
+        store.close()
+    }
+
     @Test fun linked_getSet(){
         fun test(size:Int) {
             val b = TT.randomByteArray(size, 1)

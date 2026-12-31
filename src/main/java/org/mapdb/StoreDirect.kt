@@ -308,6 +308,36 @@ class StoreDirect(
         volume.putLong(masterLinkOffset, parity4Set(newMasterLinkValue))
     }
 
+    // Called under structuralLock. Taking a block must not allocate another stack
+    // chunk: a nested push could install a head that longStackNewChunk overwrites.
+    private fun canReuseStackChunk(masterLinkOffset: Long, prevPageOffset: Long): Boolean {
+        val freeStack = longStackMasterLinkOffset(LONG_STACK_PREF_SIZE)
+        val head = parity4Get(volume.getLong(freeStack))
+        if (head == 0L) return false
+
+        val offset = indexValToOffset(head)
+        val firstEnd = 8L + volume.getPackedLong(offset + 8L).ushr(60)
+        val used = indexValToSize(head)
+        if (firstEnd < used) {
+            // The head survives the pop. If this stack is growing itself, it
+            // must still link back to that same head.
+            return masterLinkOffset != freeStack || prevPageOffset == offset
+        }
+
+        // Popping the last entry releases the head too. Only allow this if its
+        // address can go straight back into the previous chunk of the same free
+        // stack, without touching the stack we are growing.
+        if (masterLinkOffset == freeStack || firstEnd != used) return false
+        val link = parity4Get(volume.getLong(offset))
+        val previous = indexValToOffset(link)
+        if (previous == 0L || indexValToSize(link) != LONG_STACK_PREF_SIZE) return false
+
+        val capacity = indexValToSize(parity4Get(volume.getLong(previous)))
+        val end = longStackFindEnd(previous, capacity)
+        val addressSize = DataIO.packLongSize(parity1Set(offset.ushr(3)))
+        return end > 8L && end + addressSize <= capacity
+    }
+
     protected fun longStackNewChunk(masterLinkOffset: Long, prevPageOffset: Long, value: Long, valueSize:Long, recursive: Boolean) {
         if(CC.ASSERT) {
             Utils.assertLocked(structuralLock)
@@ -365,8 +395,10 @@ class StoreDirect(
         if(CC.ASSERT && newChunkSize % 16!=0L)
             throw AssertionError()
 
-        //by now we should have determined size to take, so just take it
-        val newChunkOffset:Long = allocateData(newChunkSize.toInt(), true)  //TODO recursive=true here is too paranoid, and could be improved
+        // A reused chunk does not consume the remainder of the current data page.
+        val reuse = canReuseStackChunk(masterLinkOffset, prevPageOffset)
+        if (reuse) newChunkSize = LONG_STACK_PREF_SIZE
+        val newChunkOffset = allocateData(newChunkSize.toInt(), recursive = !reuse)
         if(!CC.ZEROS)
             volume.clear(newChunkOffset, newChunkOffset+newChunkSize) //zeroes are used to determine end of stack page, so it must be zeroed out, even if allocateData does not clear out pages
 
